@@ -1,0 +1,54 @@
+from fastapi import APIRouter, Depends
+from sqlalchemy.orm import Session
+
+from app.core.config import get_settings
+from app.core.errors import AppError
+from app.core.permissions import Permission
+from app.core.security import create_access_token
+from app.db.session import get_db
+from app.schemas.auth import ChangePasswordIn, LoginIn, ProfileIn, TokenOut, UserOut
+from app.services import auth_service
+from app.api.deps import CurrentUser, get_current_user
+from app.models.auth import User
+
+router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+def _user_out(user: User, role: str) -> dict:
+    return {"id": str(user.id), "name": user.name, "email": user.email, "role": role, "is_active": user.is_active}
+
+
+@router.post("/login")
+def login(body: LoginIn, db: Session = Depends(get_db)):
+    user = auth_service.authenticate(db, body.email, body.password)
+    role = auth_service.role_of(db, user)
+    settings = get_settings()
+    token = create_access_token(str(user.id), role)
+    return {
+        **TokenOut(access_token=token, expires_in=settings.access_token_expire_minutes * 60).model_dump(),
+        "user": _user_out(user, role),
+    }
+
+
+@router.post("/logout")
+def logout():
+    """Tokens are stateless. The app discards its token; the token then expires on its own."""
+    return {"message": "You have been logged out."}
+
+
+@router.get("/me")
+def me(current: CurrentUser = Depends(get_current_user)):
+    return _user_out(current.model, current.role)
+
+
+@router.put("/me")
+def update_me(body: ProfileIn, current: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    user = auth_service.update_profile(db, current.model, body)
+    return _user_out(user, current.role)
+
+
+@router.post("/change-password")
+def change_password(body: ChangePasswordIn, current: CurrentUser = Depends(get_current_user),
+                    db: Session = Depends(get_db)):
+    auth_service.change_password(db, current.model, body)
+    return {"message": "Your password has been changed."}
