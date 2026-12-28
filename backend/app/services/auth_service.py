@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime
 from uuid import UUID
 
@@ -10,17 +11,37 @@ from app.models.auth import AuditLog, Role, User
 from app.schemas.auth import ChangePasswordIn, ProfileIn, UserCreateIn, UserUpdateIn
 from app.services.common import audit, paginate, utcnow
 
+logger = logging.getLogger("app.auth")
+
 INVALID_LOGIN = "Email or password is incorrect."
 
 
 def authenticate(db: Session, email: str, password: str) -> User:
-    user = db.execute(select(User).where(User.email == email.lower())).scalar_one_or_none()
-    if user is None or not verify_password(password, user.password_hash):
+    # The password itself is never logged, only the outcome and the reason for it.
+    normalized = email.lower()
+    logger.info("Login step 1/4: looking up user %s", normalized)
+    user = db.execute(select(User).where(User.email == normalized)).scalar_one_or_none()
+    if user is None:
+        logger.warning("Login FAILED for %s: no user with this email in the database (401)", normalized)
         raise AppError(INVALID_LOGIN, 401)
+
+    logger.info("Login step 2/4: user found (id=%s, active=%s)", user.id, user.is_active)
+    if not user.password_hash.startswith("pbkdf2_sha256$"):
+        logger.error("Login FAILED for %s: stored password hash has an unknown format, so no password can match (401)",
+                     normalized)
+        raise AppError(INVALID_LOGIN, 401)
+
+    logger.info("Login step 3/4: checking password")
+    if not verify_password(password, user.password_hash):
+        logger.warning("Login FAILED for %s: password does not match the stored one (401)", normalized)
+        raise AppError(INVALID_LOGIN, 401)
+
     if not user.is_active:
+        logger.warning("Login FAILED for %s: account is disabled (403)", normalized)
         raise AppError("This account is disabled. Ask the admin to enable it.", 403)
     user.last_login_at = utcnow()
     db.commit()
+    logger.info("Login step 4/4: password OK, last_login_at updated for %s", normalized)
     return user
 
 
