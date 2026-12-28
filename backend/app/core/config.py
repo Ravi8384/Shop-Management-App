@@ -1,5 +1,6 @@
 from functools import lru_cache
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -17,6 +18,16 @@ class Settings(BaseSettings):
     # Used only by `python -m app.seed` to create the first administrator. Change before seeding.
     admin_email: str = "admin@shop.local"
     admin_password: str = "ChangeMe@123"
+
+    @field_validator("database_url")
+    @classmethod
+    def _use_psycopg3(cls, value: str) -> str:
+        # Render prints postgresql:// (or postgres://). Without a driver name SQLAlchemy loads psycopg2,
+        # which is not installed, so rewrite the scheme to the psycopg 3 driver this project uses.
+        for prefix in ("postgres://", "postgresql://"):
+            if value.startswith(prefix):
+                return "postgresql+psycopg://" + value[len(prefix):]
+        return value
 
     @property
     def cors_origin_list(self) -> list[str]:
